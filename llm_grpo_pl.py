@@ -81,6 +81,22 @@ class SmilesPredictorLLM(pl.LightningModule):
         # default reward: +1 if tokenizer can round-trip to valid non-empty string (placeholder)
         self.reward_fn = self._default_reward
 
+    def _with_ref_model_detached(self, fn):
+        ref_model = getattr(self, "ref_model", None)
+        if ref_model is None:
+            return fn()
+
+        self.ref_model = None
+        try:
+            result = fn()
+        finally:
+            ref_model.to("cpu")
+            ref_model.eval()
+            for p in ref_model.parameters():
+                p.requires_grad = False
+            self.ref_model = ref_model
+        return result
+
     # ---------------------- utils: freeze/unfreeze ----------------------
     def _freeze_llm(self):
         for p in self.llm.parameters():
@@ -485,3 +501,16 @@ class SmilesPredictorLLM(pl.LightningModule):
     def configure_optimizers(self):
         trainable = filter(lambda p: p.requires_grad, self.parameters())
         return torch.optim.AdamW(trainable, lr=self.lr)
+
+    # Ensure ref_model always stays on CPU/eval regardless of device casts
+    def to(self, *args, **kwargs):
+        return self._with_ref_model_detached(lambda: super().to(*args, **kwargs))
+
+    def cuda(self, *args, **kwargs):
+        return self._with_ref_model_detached(lambda: super().cuda(*args, **kwargs))
+
+    def cpu(self, *args, **kwargs):
+        return self._with_ref_model_detached(lambda: super().cpu(*args, **kwargs))
+
+    def type(self, *args, **kwargs):
+        return self._with_ref_model_detached(lambda: super().type(*args, **kwargs))
